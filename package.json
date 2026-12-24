@@ -1,0 +1,8 @@
+{
+  "name": "fingerprint-login",
+  "version": "1.0.0",
+  "description": "Name, email and password login with a fingerprint second step (WebAuthn)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node test/test.js" },
+  "engines": { "node": ">=18" }
+}

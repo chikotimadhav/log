@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fingerprint Login</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="card">
+    <section id="auth">
+      <h1>Fingerprint Login</h1>
+      <nav class="tabs">
+        <button type="button" id="tab-register" class="active">Create account</button>
+        <button type="button" id="tab-login">Login</button>
+      </nav>
+      <form id="form">
+        <label>Name <input name="name" autocomplete="name" required></label>
+        <label>Email ID <input name="email" type="email" autocomplete="email" required></label>
+        <label>Password <input name="password" type="password" minlength="8" required></label>
+        <button id="submit" class="primary">Create account</button>
+      </form>
+    </section>
+
+    <section id="dashboard" hidden>
+      <h1>Access granted</h1>
+      <p>Welcome, <strong id="who"></strong></p>
+      <p id="mail"></p>
+      <button type="button" id="logout" class="primary">Logout</button>
+    </section>
+
+    <p id="status" role="status"></p>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

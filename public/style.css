@@ -1,0 +1,18 @@
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 16px;
+  font-family: system-ui, sans-serif; background: #eef1f7; color: #1b2233; }
+.card { width: 100%; max-width: 380px; background: #fff; padding: 28px; border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(20, 30, 60, .12); }
+h1 { margin: 0 0 18px; font-size: 1.4rem; text-align: center; }
+.tabs { display: flex; gap: 6px; margin-bottom: 18px; }
+button { font: inherit; padding: 10px; border: 0; border-radius: 8px; cursor: pointer; }
+.tabs button { flex: 1; background: #e6e9f2; }
+.tabs button.active, .primary { background: #2f5bea; color: #fff; }
+.primary { width: 100%; margin-top: 6px; }
+button:disabled { opacity: .6; cursor: wait; }
+label { display: block; margin-bottom: 12px; font-size: .9rem; }
+input { display: block; width: 100%; margin-top: 4px; padding: 10px; font: inherit;
+  border: 1px solid #c5cbdb; border-radius: 8px; }
+#status { min-height: 1.4em; margin: 16px 0 0; text-align: center; }
+#status.error { color: #c0262d; }
+#status.success { color: #157347; }
