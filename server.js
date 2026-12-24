@@ -189,8 +189,9 @@ const server = http.createServer(async (req, res) => {
     }
     throw new HttpError(404, 'Not found.');
   } catch (e) {
-    if (!e.status) console.error(e);
-    send(res, e.status || 400, { error: e.status ? e.message : 'Bad request.' });
+    if (e.status) return send(res, e.status, { error: e.message });
+    console.error(e);
+    send(res, 500, { error: 'Server or database error. Check the server logs.' });
   }
 });
 

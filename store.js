@@ -1,22 +1,45 @@
-// Storage. On Vercel: Upstash Redis (over HTTPS). On your computer: a local JSON file.
+// Storage. If MONGODB_URI is set: MongoDB. Otherwise (your computer): a local JSON file.
 const fs = require('fs');
 const path = require('path');
 
-const URL_ = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+const URI = process.env.MONGODB_URI;
 const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', 'db.json');
 
-async function redis(...command) {
-  const res = await fetch(URL_, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify(command),
-  });
-  const data = await res.json();
-  if (!res.ok || data.error) throw new Error(`Redis: ${data.error || res.status}`);
-  return data.result;
+/* ---------- MongoDB ---------- */
+let connecting;
+function collection() {
+  if (!connecting) {
+    connecting = (async () => {
+      const { MongoClient } = require('mongodb');
+      const client = new MongoClient(URI, { serverSelectionTimeoutMS: 8000 });
+      await client.connect();
+      const col = client.db('fingerprint_login').collection('store');
+      // MongoDB deletes expired login requests and sessions by itself.
+      await col.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+      return col;
+    })().catch((e) => { connecting = undefined; throw e; });
+  }
+  return connecting;
 }
+const unexpired = (doc) => (doc && (!doc.expiresAt || doc.expiresAt > new Date()) ? doc.value : null);
 
+const mongo = {
+  async get(key) { return unexpired(await (await collection()).findOne({ _id: key })); },
+  async set(key, value, { seconds, onlyIfNew } = {}) {
+    const col = await collection();
+    const doc = { _id: key, value };
+    if (seconds) doc.expiresAt = new Date(Date.now() + seconds * 1000);
+    if (!onlyIfNew) {
+      await col.replaceOne({ _id: key }, doc, { upsert: true });
+      return true;
+    }
+    try { await col.insertOne(doc); return true; }
+    catch (e) { if (e.code === 11000) return false; throw e; } // already exists
+  },
+  async take(key) { return unexpired(await (await collection()).findOneAndDelete({ _id: key })); },
+};
+
+/* ---------- local file ---------- */
 function read() {
   try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
   catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
@@ -39,7 +62,7 @@ const local = {
     write(db);
     return true;
   },
-  async take(key) { // read once, then delete
+  async take(key) {
     const db = read();
     const value = live(db, key);
     delete db[key];
@@ -48,19 +71,8 @@ const local = {
   },
 };
 
-const remote = {
-  async get(key) { return JSON.parse(await redis('GET', key)); },
-  async set(key, value, { seconds, onlyIfNew } = {}) {
-    const command = ['SET', key, JSON.stringify(value)];
-    if (seconds) command.push('EX', seconds);
-    if (onlyIfNew) command.push('NX');
-    return (await redis(...command)) === 'OK';
-  },
-  async take(key) { return JSON.parse(await redis('GETDEL', key)); },
-};
-
-if (process.env.VERCEL && !(URL_ && TOKEN)) {
-  console.error('No database: connect Upstash Redis to this Vercel project, then redeploy.');
+if (process.env.VERCEL && !URI) {
+  console.error('MONGODB_URI is not set. Add it in Vercel and redeploy.');
 }
 
-module.exports = URL_ && TOKEN ? remote : local;
+module.exports = URI ? mongo : local;

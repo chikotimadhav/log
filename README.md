@@ -6,7 +6,7 @@ Log in with the same details, then scan your fingerprint to get access.
 ## Run it
 1. Install Node.js 18 or newer (https://nodejs.org).
 2. Open a terminal in this folder.
-3. Run `npm start` (no `npm install` needed).
+3. Run `npm start` (no `npm install` needed for local file storage; run `npm install` first if you set `MONGODB_URI`).
 4. Open **http://localhost:3000** (use `localhost`, not `127.0.0.1`).
 
 ## What you need
@@ -36,14 +36,15 @@ The fingerprint image never leaves the device. This standard is called **WebAuth
 ## Files
 - `server.js` - server, password hashing, fingerprint verification
 - `public/` - web page, styles, browser code
-- `store.js` - storage: local file, or Redis on Vercel
+- `store.js` - storage: local file, or MongoDB when `MONGODB_URI` is set
 - `data/db.json` - local accounts (created on first sign-up)
 - `test/test.js` - automated test with a simulated fingerprint device (`npm test`)
 
 ## Deploy to Vercel
 1. Push this project to GitHub.
 2. On vercel.com choose **Add New > Project** and import the repository. Keep the default settings and deploy.
-3. In the project, open **Storage**, add **Upstash Redis** (free plan) and connect it to the project.
+3. In **Settings > Environment Variables**, add `MONGODB_URI` with your MongoDB connection string.
+   In MongoDB Atlas, open **Network Access** and allow `0.0.0.0/0`.
 4. Redeploy (**Deployments > ... > Redeploy**).
 5. Open the main project domain. If you use a custom domain, set the `ORIGIN` environment variable to it (for example `https://example.com`) and redeploy.
 
