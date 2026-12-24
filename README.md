@@ -30,11 +30,30 @@ The fingerprint image never leaves the device. This standard is called **WebAuth
 - Some devices also offer a PIN or screen lock as a fallback. A website cannot forbid this.
 - A wrong finger and a cancelled scan look the same to a website.
 - The account works on the device (or synced passkey account) where it was registered.
-- Opening it from a phone needs HTTPS hosting. Set `ORIGIN=https://your-domain` when starting the server.
+- Opening it from a phone needs HTTPS hosting, such as Vercel.
 - This is a learning project. For real use add a database, login attempt limits and account recovery.
 
 ## Files
 - `server.js` - server, password hashing, fingerprint verification
 - `public/` - web page, styles, browser code
-- `data/users.json` - accounts (created on first sign-up)
+- `store.js` - storage: local file, or Redis on Vercel
+- `data/db.json` - local accounts (created on first sign-up)
 - `test/test.js` - automated test with a simulated fingerprint device (`npm test`)
+
+## Deploy to Vercel
+1. Push this project to GitHub.
+2. On vercel.com choose **Add New > Project** and import the repository. Keep the default settings and deploy.
+3. In the project, open **Storage**, add **Upstash Redis** (free plan) and connect it to the project.
+4. Redeploy (**Deployments > ... > Redeploy**).
+5. Open the main project domain. If you use a custom domain, set the `ORIGIN` environment variable to it (for example `https://example.com`) and redeploy.
+
+## Project structure
+```
+fingerprint-login/
+├── public/        web page, design, browser code
+├── test/          automated tests
+├── server.js      backend and verification
+├── store.js       storage
+├── package.json
+└── README.md
+```

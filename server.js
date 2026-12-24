@@ -3,28 +3,16 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const store = require('./store');
 
 const PORT = Number(process.env.PORT || 3000);
-const ORIGIN = process.env.ORIGIN || `http://localhost:${PORT}`;
+const VERCEL_HOST = process.env.VERCEL_PROJECT_PRODUCTION_URL; // set by Vercel
+const ORIGIN = (process.env.ORIGIN ||
+  (VERCEL_HOST ? `https://${VERCEL_HOST}` : `http://localhost:${PORT}`)).replace(/\/$/, '');
 const RP_ID = new URL(ORIGIN).hostname; // the website the fingerprint key belongs to
-const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', 'users.json');
 const CHALLENGE_MS = 2 * 60 * 1000;
 const SESSION_MS = 60 * 60 * 1000;
 const MISMATCH = "Fingerprint doesn't match";
-
-const pending = new Map();  // one-time fingerprint requests
-const sessions = new Map(); // logged-in users
-
-/* ---------- storage ---------- */
-function loadUsers() {
-  try { return JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
-  catch (e) { if (e.code === 'ENOENT') return []; throw e; }
-}
-function saveUsers(users) {
-  fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
-  fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(users, null, 2));
-  fs.renameSync(DB_FILE + '.tmp', DB_FILE);
-}
 
 /* ---------- helpers ---------- */
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
@@ -43,19 +31,15 @@ function checkPassword(password, stored) {
   return crypto.timingSafeEqual(crypto.scryptSync(password, unb64(salt), 64), unb64(hash));
 }
 
-function newPending(data) {
-  for (const [k, v] of pending) if (v.expires < Date.now()) pending.delete(k);
+async function newPending(data) {
   const id = b64(crypto.randomBytes(16));
   const challenge = b64(crypto.randomBytes(32));
-  pending.set(id, { ...data, challenge, expires: Date.now() + CHALLENGE_MS });
+  await store.set(`pending:${id}`, { ...data, challenge }, { seconds: CHALLENGE_MS / 1000 });
   return { id, challenge };
 }
-function takePending(id, type) {
-  const p = pending.get(id);
-  pending.delete(id); // each challenge works only once
-  if (!p || p.type !== type || p.expires < Date.now()) {
-    throw new HttpError(400, 'Request expired. Please try again.');
-  }
+async function takePending(id, type) {
+  const p = await store.take(`pending:${id}`); // each challenge works only once
+  if (!p || p.type !== type) throw new HttpError(400, 'Request expired. Please try again.');
   return p;
 }
 
@@ -71,23 +55,23 @@ function checkBrowserData(clientData, authData, type, challenge) {
 }
 
 /* ---------- API ---------- */
-function registerOptions({ name, email, password }) {
+async function registerOptions({ name, email, password }) {
   name = String(name || '').trim();
   email = String(email || '').trim().toLowerCase();
   password = String(password || '');
   if (!name) throw new HttpError(400, 'Enter your name.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Enter a valid email ID.');
   if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
-  if (loadUsers().some((u) => u.email === email)) throw new HttpError(409, 'An account with this email already exists.');
+  if (await store.get(`user:${email}`)) throw new HttpError(409, 'An account with this email already exists.');
 
   const userId = b64(crypto.randomBytes(16));
-  const { id, challenge } = newPending({ type: 'register', userId, name, email, passwordHash: hashPassword(password) });
+  const { id, challenge } = await newPending({ type: 'register', userId, name, email, passwordHash: hashPassword(password) });
   return { requestId: id, challenge, rpId: RP_ID, user: { id: userId, name: email, displayName: name } };
 }
 
 // The account is created only here, after the fingerprint step succeeds.
-function registerVerify({ requestId, credentialId, clientDataJSON, authenticatorData, publicKey, algorithm }) {
-  const p = takePending(requestId, 'register');
+async function registerVerify({ requestId, credentialId, clientDataJSON, authenticatorData, publicKey, algorithm }) {
+  const p = await takePending(requestId, 'register');
   const authData = unb64(authenticatorData);
   checkBrowserData(unb64(clientDataJSON), authData, 'webauthn.create', p.challenge);
 
@@ -99,33 +83,32 @@ function registerVerify({ requestId, credentialId, clientDataJSON, authenticator
   if (![-7, -257].includes(algorithm)) throw new HttpError(400, 'Unsupported key type.');
   crypto.createPublicKey({ key: unb64(publicKey), format: 'der', type: 'spki' }); // throws if invalid
 
-  const users = loadUsers();
-  if (users.some((u) => u.email === p.email)) throw new HttpError(409, 'An account with this email already exists.');
-  users.push({
+  const user = {
     id: p.userId, name: p.name, email: p.email, passwordHash: p.passwordHash,
     credential: { id: credentialId, publicKey, counter: authData.readUInt32BE(33) },
     createdAt: new Date().toISOString(),
-  });
-  saveUsers(users);
+  };
+  if (!(await store.set(`user:${p.email}`, user, { onlyIfNew: true }))) {
+    throw new HttpError(409, 'An account with this email already exists.');
+  }
   return { message: 'Account created. You can now log in.' };
 }
 
 // Step 1 of login: name, email and password.
-function loginOptions({ name, email, password }) {
-  const user = loadUsers().find((u) => u.email === String(email || '').trim().toLowerCase());
+async function loginOptions({ name, email, password }) {
+  const user = await store.get(`user:${String(email || '').trim().toLowerCase()}`);
   const nameOk = user && user.name.toLowerCase() === String(name || '').trim().toLowerCase();
   if (!nameOk || !checkPassword(String(password || ''), user.passwordHash)) {
     throw new HttpError(401, 'Name, email ID or password is incorrect.');
   }
-  const { id, challenge } = newPending({ type: 'login', userId: user.id });
+  const { id, challenge } = await newPending({ type: 'login', email: user.email });
   return { requestId: id, challenge, rpId: RP_ID, credentialId: user.credential.id };
 }
 
 // Step 2 of login: the fingerprint.
-function loginVerify({ requestId, credentialId, clientDataJSON, authenticatorData, signature }) {
-  const p = takePending(requestId, 'login');
-  const users = loadUsers();
-  const user = users.find((u) => u.id === p.userId);
+async function loginVerify({ requestId, credentialId, clientDataJSON, authenticatorData, signature }) {
+  const p = await takePending(requestId, 'login');
+  const user = await store.get(`user:${p.email}`);
   if (!user || user.credential.id !== credentialId) throw new HttpError(401, MISMATCH);
 
   const clientData = unb64(clientDataJSON);
@@ -140,10 +123,10 @@ function loginVerify({ requestId, credentialId, clientDataJSON, authenticatorDat
   const counter = authData.readUInt32BE(33);
   if ((counter || user.credential.counter) && counter <= user.credential.counter) throw new HttpError(401, MISMATCH);
   user.credential.counter = counter;
-  saveUsers(users);
+  await store.set(`user:${user.email}`, user);
 
   const token = b64(crypto.randomBytes(32));
-  sessions.set(token, { userId: user.id, expires: Date.now() + SESSION_MS });
+  await store.set(`session:${token}`, user.email, { seconds: SESSION_MS / 1000 });
   return { message: 'Access granted.', token };
 }
 
@@ -190,17 +173,18 @@ const server = http.createServer(async (req, res) => {
       return res.end(fs.readFileSync(path.join(__dirname, 'public', file)));
     }
     if (req.method === 'GET' && url === '/api/me') {
-      const s = sessions.get(getToken(req));
-      const user = s && s.expires > Date.now() && loadUsers().find((u) => u.id === s.userId);
+      const token = getToken(req);
+      const email = token && await store.get(`session:${token}`);
+      const user = email && await store.get(`user:${email}`);
       if (!user) throw new HttpError(401, 'Not logged in.');
       return send(res, 200, { name: user.name, email: user.email });
     }
     if (req.method === 'POST' && url === '/api/logout') {
-      sessions.delete(getToken(req));
+      await store.take(`session:${getToken(req)}`);
       return send(res, 200, { message: 'Logged out.' }, { 'Set-Cookie': cookie('', 0) });
     }
     if (req.method === 'POST' && Object.hasOwn(POST, url)) {
-      const { token, ...body } = POST[url](await readJson(req));
+      const { token, ...body } = await POST[url](await readJson(req));
       return send(res, 200, body, token ? { 'Set-Cookie': cookie(token, SESSION_MS / 1000) } : {});
     }
     throw new HttpError(404, 'Not found.');
