@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Fingerprint Login</title>
+  <title>Face Login</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <main class="card">
     <section id="auth">
-      <h1>Fingerprint Login</h1>
+      <h1>Face Login</h1>
       <nav class="tabs">
         <button type="button" id="tab-register" class="active">Create account</button>
         <button type="button" id="tab-login">Login</button>
@@ -17,9 +17,10 @@
       <form id="form">
         <label>Name <input name="name" autocomplete="name" required></label>
         <label>Email ID <input name="email" type="email" autocomplete="email" required></label>
-        <label>Password <input name="password" type="password" minlength="8" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
         <button id="submit" class="primary">Create account</button>
       </form>
+      <p class="note">Your face data (not a photo) is stored to verify your login.</p>
     </section>
 
     <section id="dashboard" hidden>
@@ -29,8 +30,14 @@
       <button type="button" id="logout" class="primary">Logout</button>
     </section>
 
+    <section id="camera" hidden>
+      <video id="video" autoplay muted playsinline></video>
+      <button type="button" id="cancel">Cancel</button>
+    </section>
+
     <p id="status" role="status"></p>
   </main>
+  <script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/dist/face-api.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-// Fingerprint login server. Uses only Node.js built-in modules.
+// Face recognition login server. Uses only Node.js built-in modules.
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -9,15 +9,16 @@ const PORT = Number(process.env.PORT || 3000);
 const VERCEL_HOST = process.env.VERCEL_PROJECT_PRODUCTION_URL; // set by Vercel
 const ORIGIN = (process.env.ORIGIN ||
   (VERCEL_HOST ? `https://${VERCEL_HOST}` : `http://localhost:${PORT}`)).replace(/\/$/, '');
-const RP_ID = new URL(ORIGIN).hostname; // the website the fingerprint key belongs to
-const CHALLENGE_MS = 2 * 60 * 1000;
+const PENDING_MS = 2 * 60 * 1000;
 const SESSION_MS = 60 * 60 * 1000;
-const MISMATCH = "Fingerprint doesn't match";
+const MATCH_LIMIT = 0.5; // lower is stricter
+const MAX_FAILS = 5;
+const LOCK_SECONDS = 15 * 60;
+const MISMATCH = "Face doesn't match";
 
 /* ---------- helpers ---------- */
 const b64 = (buf) => Buffer.from(buf).toString('base64url');
 const unb64 = (s) => Buffer.from(String(s || ''), 'base64url');
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest();
 
 class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -33,62 +34,58 @@ function checkPassword(password, stored) {
 
 async function newPending(data) {
   const id = b64(crypto.randomBytes(16));
-  const challenge = b64(crypto.randomBytes(32));
-  await store.set(`pending:${id}`, { ...data, challenge }, { seconds: CHALLENGE_MS / 1000 });
-  return { id, challenge };
+  await store.set(`pending:${id}`, data, { seconds: PENDING_MS / 1000 }); // one-time request
+  return id;
 }
 async function takePending(id, type) {
-  const p = await store.take(`pending:${id}`); // each challenge works only once
+  const p = await store.take(`pending:${id}`);
   if (!p || p.type !== type) throw new HttpError(400, 'Request expired. Please try again.');
   return p;
 }
 
-// Checks the data the browser returns after a fingerprint scan.
-function checkBrowserData(clientData, authData, type, challenge) {
-  const c = JSON.parse(clientData.toString('utf8'));
-  const ok = c.type === type && c.challenge === challenge && c.origin === ORIGIN &&
-    authData.length >= 37 &&
-    authData.subarray(0, 32).equals(sha256(RP_ID)) &&
-    (authData[32] & 0x01) && // user was present
-    (authData[32] & 0x04);   // user was verified (fingerprint / device lock)
-  if (!ok) throw new HttpError(401, MISMATCH);
+/* ---------- face matching ---------- */
+// A face is stored as 128 numbers. The smaller the distance, the more alike two faces are.
+function readDescriptor(d) {
+  if (!Array.isArray(d) || d.length !== 128 || !d.every((n) => Number.isFinite(n) && Math.abs(n) <= 2) ||
+      !d.some((n) => n !== 0)) {
+    throw new HttpError(400, 'Face was not captured. Please try again.');
+  }
+  return d;
 }
+const distance = (a, b) => Math.sqrt(a.reduce((sum, n, i) => sum + (n - b[i]) ** 2, 0));
+
+// Blocks an account for 15 minutes after too many wrong passwords or faces.
+async function checkLock(email) {
+  if ((await store.get(`fail:${email}`)) >= MAX_FAILS) {
+    throw new HttpError(429, 'Too many failed attempts. Try again in 15 minutes.');
+  }
+}
+async function addFail(email) {
+  await store.set(`fail:${email}`, ((await store.get(`fail:${email}`)) || 0) + 1, { seconds: LOCK_SECONDS });
+}
+const cleanEmail = (email) => String(email || '').trim().toLowerCase();
 
 /* ---------- API ---------- */
 async function registerOptions({ name, email, password }) {
   name = String(name || '').trim();
-  email = String(email || '').trim().toLowerCase();
+  email = cleanEmail(email);
   password = String(password || '');
   if (!name) throw new HttpError(400, 'Enter your name.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Enter a valid email ID.');
   if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
-  if (await store.get(`user:${email}`)) throw new HttpError(409, 'An account with this email already exists.');
-
-  const userId = b64(crypto.randomBytes(16));
-  const { id, challenge } = await newPending({ type: 'register', userId, name, email, passwordHash: hashPassword(password) });
-  return { requestId: id, challenge, rpId: RP_ID, user: { id: userId, name: email, displayName: name } };
+  if (await store.get(`faceuser:${email}`)) throw new HttpError(409, 'An account with this email already exists.');
+  const requestId = await newPending({ type: 'register', name, email, passwordHash: hashPassword(password) });
+  return { requestId };
 }
 
-// The account is created only here, after the fingerprint step succeeds.
-async function registerVerify({ requestId, credentialId, clientDataJSON, authenticatorData, publicKey, algorithm }) {
+// The account is created only here, after the face is captured.
+async function registerVerify({ requestId, descriptor }) {
   const p = await takePending(requestId, 'register');
-  const authData = unb64(authenticatorData);
-  checkBrowserData(unb64(clientDataJSON), authData, 'webauthn.create', p.challenge);
-
-  // Credential ID sits inside authenticatorData: 37 header bytes + 16 AAGUID + 2 length.
-  if (authData.length < 55 || !(authData[32] & 0x40)) throw new HttpError(400, 'Fingerprint was not saved.');
-  const idInData = authData.subarray(55, 55 + authData.readUInt16BE(53));
-  if (b64(idInData) !== credentialId) throw new HttpError(400, 'Fingerprint was not saved.');
-
-  if (![-7, -257].includes(algorithm)) throw new HttpError(400, 'Unsupported key type.');
-  crypto.createPublicKey({ key: unb64(publicKey), format: 'der', type: 'spki' }); // throws if invalid
-
   const user = {
-    id: p.userId, name: p.name, email: p.email, passwordHash: p.passwordHash,
-    credential: { id: credentialId, publicKey, counter: authData.readUInt32BE(33) },
-    createdAt: new Date().toISOString(),
+    name: p.name, email: p.email, passwordHash: p.passwordHash,
+    face: readDescriptor(descriptor), createdAt: new Date().toISOString(),
   };
-  if (!(await store.set(`user:${p.email}`, user, { onlyIfNew: true }))) {
+  if (!(await store.set(`faceuser:${p.email}`, user, { onlyIfNew: true }))) {
     throw new HttpError(409, 'An account with this email already exists.');
   }
   return { message: 'Account created. You can now log in.' };
@@ -96,34 +93,27 @@ async function registerVerify({ requestId, credentialId, clientDataJSON, authent
 
 // Step 1 of login: name, email and password.
 async function loginOptions({ name, email, password }) {
-  const user = await store.get(`user:${String(email || '').trim().toLowerCase()}`);
+  email = cleanEmail(email);
+  await checkLock(email);
+  const user = await store.get(`faceuser:${email}`);
   const nameOk = user && user.name.toLowerCase() === String(name || '').trim().toLowerCase();
   if (!nameOk || !checkPassword(String(password || ''), user.passwordHash)) {
+    await addFail(email);
     throw new HttpError(401, 'Name, email ID or password is incorrect.');
   }
-  const { id, challenge } = await newPending({ type: 'login', email: user.email });
-  return { requestId: id, challenge, rpId: RP_ID, credentialId: user.credential.id };
+  return { requestId: await newPending({ type: 'login', email }) };
 }
 
-// Step 2 of login: the fingerprint.
-async function loginVerify({ requestId, credentialId, clientDataJSON, authenticatorData, signature }) {
+// Step 2 of login: the face.
+async function loginVerify({ requestId, descriptor }) {
   const p = await takePending(requestId, 'login');
-  const user = await store.get(`user:${p.email}`);
-  if (!user || user.credential.id !== credentialId) throw new HttpError(401, MISMATCH);
-
-  const clientData = unb64(clientDataJSON);
-  const authData = unb64(authenticatorData);
-  checkBrowserData(clientData, authData, 'webauthn.get', p.challenge);
-
-  // Only the key created at sign-up can produce a signature that passes this.
-  const key = crypto.createPublicKey({ key: unb64(user.credential.publicKey), format: 'der', type: 'spki' });
-  const signed = Buffer.concat([authData, sha256(clientData)]);
-  if (!crypto.verify('sha256', signed, key, unb64(signature))) throw new HttpError(401, MISMATCH);
-
-  const counter = authData.readUInt32BE(33);
-  if ((counter || user.credential.counter) && counter <= user.credential.counter) throw new HttpError(401, MISMATCH);
-  user.credential.counter = counter;
-  await store.set(`user:${user.email}`, user);
+  await checkLock(p.email);
+  const user = await store.get(`faceuser:${p.email}`);
+  if (!user || distance(user.face, readDescriptor(descriptor)) > MATCH_LIMIT) {
+    await addFail(p.email);
+    throw new HttpError(401, MISMATCH);
+  }
+  await store.take(`fail:${p.email}`);
 
   const token = b64(crypto.randomBytes(32));
   await store.set(`session:${token}`, user.email, { seconds: SESSION_MS / 1000 });
@@ -175,7 +165,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url === '/api/me') {
       const token = getToken(req);
       const email = token && await store.get(`session:${token}`);
-      const user = email && await store.get(`user:${email}`);
+      const user = email && await store.get(`faceuser:${email}`);
       if (!user) throw new HttpError(401, 'Not logged in.');
       return send(res, 200, { name: user.name, email: user.email });
     }

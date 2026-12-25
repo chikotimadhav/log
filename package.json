@@ -1,16 +1,9 @@
 {
   "name": "fingerprint-login",
   "version": "1.0.0",
-  "description": "Name, email and password login with a fingerprint second step (WebAuthn)",
+  "description": "Name, email and password login with face recognition",
   "main": "server.js",
-  "scripts": {
-    "start": "node server.js",
-    "test": "node test/test.js"
-  },
-  "dependencies": {
-    "mongodb": "^6.0.0"
-  },
-  "engines": {
-    "node": "24.x"
-  }
+  "scripts": { "start": "node server.js", "test": "node test/test.js" },
+  "dependencies": { "mongodb": "^6.0.0" },
+  "engines": { "node": "24.x" }
 }
